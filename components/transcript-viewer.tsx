@@ -60,7 +60,7 @@ export function TranscriptViewer({ videoUrl, transcript, fileName }: TranscriptV
             <h3 className="font-semibold text-foreground">Video Preview</h3>
           </div>
           <div className="aspect-video bg-black">
-            <video ref={videoRef} src={videoUrl} controls className="h-full w-full">
+            <video ref={videoRef} src={videoUrl} controls className="h-full w-full" crossOrigin="anonymous">
               <track kind="captions" />
             </video>
           </div>
@@ -112,7 +112,9 @@ export function TranscriptViewer({ videoUrl, transcript, fileName }: TranscriptV
             <div className="flex h-full items-center justify-center text-center">
               <div className="space-y-2">
                 <p className="text-sm font-medium text-muted-foreground">No transcript available</p>
-                <p className="text-xs text-muted-foreground">Upload a caption file to view the transcript</p>
+                <p className="text-xs text-muted-foreground">
+                  Upload a video with embedded subtitles to extract the transcript
+                </p>
               </div>
             </div>
           )}

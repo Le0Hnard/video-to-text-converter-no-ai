@@ -5,7 +5,7 @@ import type React from "react"
 import { useState, useRef } from "react"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Upload, FileVideo, FileText, AlertCircle } from "lucide-react"
+import { Upload, FileVideo, AlertCircle, Info } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
 interface VideoUploaderProps {
@@ -16,8 +16,9 @@ interface VideoUploaderProps {
 export function VideoUploader({ onVideoLoad, onTranscriptExtract }: VideoUploaderProps) {
   const [isDragging, setIsDragging] = useState(false)
   const [error, setError] = useState<string>("")
+  const [isProcessing, setIsProcessing] = useState(false)
   const videoInputRef = useRef<HTMLInputElement>(null)
-  const captionInputRef = useRef<HTMLInputElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault()
@@ -41,140 +42,102 @@ export function VideoUploader({ onVideoLoad, onTranscriptExtract }: VideoUploade
     }
   }
 
-  const handleCaptionChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0]
-      try {
-        const text = await file.text()
-        const parsed = parseCaptionFile(text, file.name)
-        onTranscriptExtract(parsed)
-        setError("")
-      } catch (err) {
-        setError("Failed to parse caption file")
-      }
-    }
-  }
-
   const handleFiles = async (files: File[]) => {
     setError("")
-
     const videoFile = files.find((f) => f.type.startsWith("video/"))
-    const captionFile = files.find(
-      (f) => f.name.endsWith(".srt") || f.name.endsWith(".vtt") || f.name.endsWith(".webvtt"),
-    )
 
-    if (videoFile) {
-      const url = URL.createObjectURL(videoFile)
-      onVideoLoad(url, videoFile.name)
-
-      // Try to extract embedded tracks
-      await extractEmbeddedTracks(videoFile)
+    if (!videoFile) {
+      setError("Please upload a video file")
+      return
     }
 
-    if (captionFile) {
-      try {
-        const text = await captionFile.text()
-        const parsed = parseCaptionFile(text, captionFile.name)
-        onTranscriptExtract(parsed)
-      } catch (err) {
-        setError("Failed to parse caption file")
-      }
-    }
+    const url = URL.createObjectURL(videoFile)
+    onVideoLoad(url, videoFile.name)
+    setIsProcessing(true)
 
-    if (!videoFile && !captionFile) {
-      setError("Please upload a video file or caption file (.srt, .vtt)")
+    try {
+      await extractEmbeddedTracks(url)
+    } catch (err) {
+      console.error("[v0] Error extracting tracks:", err)
+      setError("No embedded subtitles found in this video. The video must contain subtitle tracks.")
+    } finally {
+      setIsProcessing(false)
     }
   }
 
-  const extractEmbeddedTracks = async (file: File) => {
-    // This is a placeholder - browser APIs don't provide direct access to embedded tracks
-    // Users would need to upload the video and we can detect track elements
-    return null
-  }
+  const extractEmbeddedTracks = async (videoUrl: string): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      const video = document.createElement("video")
+      video.src = videoUrl
+      video.crossOrigin = "anonymous"
 
-  const parseCaptionFile = (content: string, fileName: string): string => {
-    const isVTT = fileName.endsWith(".vtt") || fileName.endsWith(".webvtt")
-    const isSRT = fileName.endsWith(".srt")
+      video.addEventListener("loadedmetadata", () => {
+        console.log("[v0] Video loaded, checking for text tracks...")
+        console.log("[v0] Number of text tracks:", video.textTracks.length)
 
-    if (isVTT) {
-      return parseVTT(content)
-    } else if (isSRT) {
-      return parseSRT(content)
-    }
-
-    return content
-  }
-
-  const parseVTT = (content: string): string => {
-    // Remove WEBVTT header and metadata
-    const lines = content.split("\n")
-    const textLines: string[] = []
-    let skipNext = false
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim()
-
-      // Skip WEBVTT header
-      if (line.startsWith("WEBVTT")) continue
-
-      // Skip NOTE blocks
-      if (line.startsWith("NOTE")) {
-        skipNext = true
-        continue
-      }
-
-      // Skip timestamp lines
-      if (line.includes("-->")) {
-        skipNext = false
-        continue
-      }
-
-      // Skip cue identifiers (numbers or IDs before timestamps)
-      if (line && !line.includes("-->") && i + 1 < lines.length && lines[i + 1].includes("-->")) {
-        continue
-      }
-
-      // Skip empty lines
-      if (!line) {
-        skipNext = false
-        continue
-      }
-
-      // Add text lines
-      if (!skipNext && line) {
-        // Remove VTT tags like <v Speaker>
-        const cleanLine = line.replace(/<[^>]+>/g, "").trim()
-        if (cleanLine) {
-          textLines.push(cleanLine)
+        if (video.textTracks.length === 0) {
+          reject(new Error("No text tracks found"))
+          return
         }
-      }
-    }
 
-    return textLines.join(" ")
-  }
+        const track = video.textTracks[0]
+        console.log("[v0] Text track found:", track.label, track.kind, track.language)
 
-  const parseSRT = (content: string): string => {
-    // SRT format: number, timestamp, text, blank line
-    const lines = content.split("\n")
-    const textLines: string[] = []
+        if (track.mode === "disabled") {
+          track.mode = "hidden"
+        }
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim()
+        const cues: string[] = []
 
-      // Skip sequence numbers
-      if (/^\d+$/.test(line)) continue
+        track.addEventListener("cuechange", () => {
+          if (track.activeCues && track.activeCues.length > 0) {
+            for (let i = 0; i < track.activeCues.length; i++) {
+              const cue = track.activeCues[i] as VTTCue
+              if (cue.text && !cues.includes(cue.text)) {
+                cues.push(cue.text)
+              }
+            }
+          }
+        })
 
-      // Skip timestamp lines
-      if (line.includes("-->")) continue
+        const checkCues = () => {
+          if (track.cues && track.cues.length > 0) {
+            console.log("[v0] Total cues loaded:", track.cues.length)
+            const allText: string[] = []
 
-      // Skip empty lines
-      if (!line) continue
+            for (let i = 0; i < track.cues.length; i++) {
+              const cue = track.cues[i] as VTTCue
+              if (cue.text) {
+                const cleanText = cue.text.replace(/<[^>]+>/g, "").trim()
+                if (cleanText) {
+                  allText.push(cleanText)
+                }
+              }
+            }
 
-      // Add text lines
-      textLines.push(line)
-    }
+            if (allText.length > 0) {
+              const transcript = allText.join(" ")
+              console.log("[v0] Extracted transcript length:", transcript.length)
+              onTranscriptExtract(transcript)
+              resolve()
+            } else {
+              reject(new Error("No text content in tracks"))
+            }
+          } else {
+            reject(new Error("No cues in text track"))
+          }
+        }
 
-    return textLines.join(" ")
+        setTimeout(checkCues, 1000)
+      })
+
+      video.addEventListener("error", (e) => {
+        console.error("[v0] Video error:", e)
+        reject(new Error("Failed to load video"))
+      })
+
+      video.load()
+    })
   }
 
   return (
@@ -193,33 +156,22 @@ export function VideoUploader({ onVideoLoad, onTranscriptExtract }: VideoUploade
           </div>
 
           <div className="space-y-2">
-            <h3 className="text-lg font-semibold text-foreground">Upload Video or Caption File</h3>
-            <p className="text-sm text-muted-foreground">Drag and drop your files here, or click to browse</p>
+            <h3 className="text-lg font-semibold text-foreground">Upload Video with Subtitles</h3>
+            <p className="text-sm text-muted-foreground">
+              {isProcessing ? "Processing video..." : "Drag and drop your video here, or click to browse"}
+            </p>
           </div>
 
           <div className="flex flex-wrap gap-3 justify-center">
-            <Button onClick={() => videoInputRef.current?.click()} className="gap-2">
+            <Button onClick={() => videoInputRef.current?.click()} className="gap-2" disabled={isProcessing}>
               <FileVideo className="h-4 w-4" />
-              Choose Video
-            </Button>
-
-            <Button onClick={() => captionInputRef.current?.click()} variant="outline" className="gap-2">
-              <FileText className="h-4 w-4" />
-              Choose Captions
+              {isProcessing ? "Processing..." : "Choose Video"}
             </Button>
           </div>
 
           <input ref={videoInputRef} type="file" accept="video/*" onChange={handleVideoChange} className="hidden" />
 
-          <input
-            ref={captionInputRef}
-            type="file"
-            accept=".srt,.vtt,.webvtt"
-            onChange={handleCaptionChange}
-            className="hidden"
-          />
-
-          <p className="text-xs text-muted-foreground">Supported: MP4, WebM, MOV + SRT, VTT caption files</p>
+          <p className="text-xs text-muted-foreground">Supported: MP4, WebM, MOV with embedded subtitles</p>
         </div>
       </Card>
 
@@ -235,11 +187,11 @@ export function VideoUploader({ onVideoLoad, onTranscriptExtract }: VideoUploade
         <ul className="space-y-2 text-sm text-muted-foreground">
           <li className="flex gap-2">
             <span className="text-primary">•</span>
-            <span>Upload a video file with embedded subtitles or a separate caption file (.srt, .vtt)</span>
+            <span>Upload a video file that contains embedded subtitle tracks</span>
           </li>
           <li className="flex gap-2">
             <span className="text-primary">•</span>
-            <span>The app extracts text from caption files without using AI</span>
+            <span>The app extracts embedded text tracks from the video without using AI</span>
           </li>
           <li className="flex gap-2">
             <span className="text-primary">•</span>
@@ -247,6 +199,16 @@ export function VideoUploader({ onVideoLoad, onTranscriptExtract }: VideoUploade
           </li>
         </ul>
       </div>
+
+      <Alert>
+        <Info className="h-4 w-4" />
+        <AlertDescription>
+          <strong>Note:</strong> This app extracts text from embedded subtitle tracks in video files. Videos must have
+          subtitle/caption tracks already embedded. Without AI/ML, we cannot transcribe spoken audio directly.
+        </AlertDescription>
+      </Alert>
+
+      <video ref={videoRef} className="hidden" crossOrigin="anonymous" />
     </div>
   )
 }
